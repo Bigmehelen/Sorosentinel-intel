@@ -210,3 +210,25 @@ S1 and are not implemented yet.
 covers only what Intel's detectors and analyst reviews have flagged so far.
 Coverage per network is on `docs/site/status.md`. Entries are hashes and name
 no entity.
+
+### Integrator verification checklist
+
+Before a key-id change reaches production, confirm the integrator can hold all
+of these states:
+
+- [ ] A release pins **both** the old and new public-key IDs for the overlap.
+- [ ] Revoking or removing the old ID takes effect only after the integrator ships
+      the corresponding release; Intel publishes no signed key revocation list.
+- [ ] The verifier checks `revokedKeyIds` before `pinnedKeys`, then signature,
+      network, persisted version and age, stopping at the first failure.
+- [ ] A lower persisted snapshot `version` produces `rollback` and leaves the
+      persisted minimum unchanged.
+- [ ] An accepted snapshot older than `maxAge` produces `stale`; counterparty
+      signals are not used.
+- [ ] A snapshot more than the configured future-skew window ahead of `asOf`
+      produces `from_future`.
+- [ ] Every rejected state produces `partial` with
+      `NC-COUNTERPARTY-SIGNALS`, never a clean result.
+
+The integrator-facing explanation and examples are in
+[`verifying-snapshots.md`](../site/verifying-snapshots.md).
