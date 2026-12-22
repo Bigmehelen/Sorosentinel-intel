@@ -21,6 +21,7 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
 - `xdrtest` operation builders for Payment, PathPaymentStrictReceive/Send, CreateAccount, ChangeTrust, SetOptions, AccountMerge and InvokeHostFunction, plus `OperationBase64`, with `TestXDRTestBuildersRoundTrip` (valid base64, byte-exact round trip, field values kept, damaged encodings refused, accepted by `xdrcompat.ContractAndWasm`) (#197).
 - Code of conduct and changelog.
 - README and CONTRIBUTING: removed dead community links.
+- Fixed: ingestion projected facts from transactions that did not succeed. The apply metadata of a failed transaction (home-domain change, trustline, contract write, `approve` event) is no longer read; fee processing still is. `TestFailedTxIgnoredByProjection` pins it for `Decode` and `Modules` (#198).
 
 ## [0.1.0] - 2026-11-01
 
