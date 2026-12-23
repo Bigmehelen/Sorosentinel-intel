@@ -369,6 +369,37 @@ who raised the interval above 300 s has made this alert fire by configuration.
 Change the interval or the window, and say which in the ticket, so the next
 person does not hunt for a fault that was a setting.
 
+## SNAPSHOT_AGE_HALF_MAX_AGE — The newest snapshot is half way to the clients' max age
+<a id="snapshot-age-half-max-age"></a>
+
+**Rule:** absence rule on `intel_snapshot_age_half_max_age`, a second counter on
+the worker's `snapshot published` line. If no datapoint arrives within 1800 s,
+the policy fires. The window is half of `ClientMaxAge` in
+`internal/monitoring/alerts.go` (3600 s, mirroring Guard's
+`DEFAULT_MAX_AGE_SECONDS`, whose product value is still `TODO(verify)`).
+
+**What happened.** The newest published snapshot is at least half of the
+clients' max age old. `SNAPSHOT_STALE` should already have fired at 600 s. This
+is the line after which Guard clients reach their max-age refusal within the
+remaining 1800 s if nothing publishes (`BUILD_PLAN_SOLID.md` S1). Treat it as
+the deadline, not as a second copy of the first alert.
+
+**First move.** Work the `SNAPSHOT_STALE` section first if it is still open.
+The goal here is one good publish before the clients' max age runs out, so check
+the publish loop's failures for the whole window:
+
+```sh
+gcloud logging read 'jsonPayload.alert_id="SNAPSHOT_PUBLISH_FAILED" OR jsonPayload.alert_id="SNAPSHOT_SIGN_FAILED"' \
+  --project=PROJECT_ID --freshness=30m --order=desc --limit 20 \
+  --format='table(timestamp, jsonPayload.alert_id, jsonPayload.err)'
+```
+
+**If the max age changes.** Guard's default and this window move together.
+Change `ClientMaxAge`, run `make gen-alerts`, and commit the regenerated
+`deploy/monitoring/` files with the table; `make test` fails if they disagree.
+At the 900 s proposed in `BUILD_PLAN_SOLID.md` the window is 450 s, which is
+earlier than `SNAPSHOT_STALE`, so revisit that rule's 600 s in the same change.
+
 ## INGEST_LAG — Ingestion has made no progress
 
 <a id="ingest-lag"></a>
@@ -396,6 +427,35 @@ curl -s -X POST "$RPC_URL/jrpc" -H 'Content-Type: application/json' \
 failure mode, and the absence rule is what makes it loud too. `retries_exhausted`
 in `INGEST_HALT` is its loud cousin — after `MaxRetries` consecutive retryable
 errors the worker gives up and pages.
+
+## LEDGER_LAG_HIGH — Intel ingestion is far behind the network
+<a id="ledger-lag-high"></a>
+
+**Rule:** one `msg="ingest lag above threshold"` line per 600 s window. The worker
+logs it, at most once per 100 committed ledgers, while the checkpoint trails the
+newest ledger by more than 60,480.
+
+**What happened.** Ingestion is running and committing ledgers, but it is further
+behind than half of the history Stellar RPC keeps (seven days, about 120,960
+ledgers). Every commit also logs `ledger_lag`, the newest ledger minus the one
+just committed, so the trend is in the same log. This is not `INGEST_LAG`: that
+one fires when nothing is processed at all.
+
+**First move.** Read two `ledger_lag` values a few minutes apart. Falling means
+the worker is catching up and the ticket only needs watching; flat or rising means
+ingestion is slower than the network, and the history it still has to read is aging
+out. Past the retention window the next ledger is gone and ingestion halts as a
+`LEDGER_GAP`.
+
+```sh
+gcloud logging read 'jsonPayload.msg="ledger lag"' --limit 5 --format 'value(jsonPayload.ledger_lag)'
+psql "$INTEL_DATABASE_URL" -c 'SELECT network, last_ledger, updated_at FROM ingest_checkpoint;'
+```
+
+**Why a ticket, not a page.** At the threshold there are still about three and a
+half days of history left, so there is time to act the same day. If the lag keeps
+growing, treat it as the start of a `LEDGER_GAP` incident rather than waiting for
+the page.
 
 ## UNCLASSIFIED_ALERT — An Intel alert has no rule
 
