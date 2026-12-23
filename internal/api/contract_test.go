@@ -397,6 +397,59 @@ func hasType(doc any, typ string) bool {
 	return false
 }
 
+func TestAllowancesContractSchema(t *testing.T) {
+	v := loadSchemas(t)
+	owner := gKey(9)
+	entries := []store.AllowanceEntry{
+		{Token: cKey(1), Spender: gKey(2), Amount: "170141183460469231731687303715884105727", ExpirationLedger: 4294967295, LastEventLedger: 120},
+		{Token: cKey(3), Spender: gKey(4), Amount: "9007199254740993", ExpirationLedger: 0, LastEventLedger: 119},
+	}
+	for _, count := range []int{0, 1, 2} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			page := store.AllowancePage{}
+			if count > 0 {
+				page = store.AllowancePage{HasLatest: true, LatestLedger: 120, HasCoverage: true, CoveredFrom: 100, CoveredTo: 120, Entries: entries[:count]}
+			}
+			st := &fakeStore{allowance: map[string]store.AllowancePage{"public|" + owner: page}}
+			rec := do(t, newServer(t, st, "", nil), "GET", allowancesPath(owner, ""), "", nil)
+			if rec.Code != 200 {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			raw := rec.Body.String()
+			v.check(t, "allowances", "Allowances", rec.Body.Bytes())
+			got := decode[AllowancesResponse](t, rec)
+			if len(got.Allowances) != count {
+				t.Fatalf("got %d allowances, want %d", len(got.Allowances), count)
+			}
+			for i, a := range got.Allowances {
+				if a.Amount != entries[i].Amount {
+					t.Fatalf("amount lost precision: %q", a.Amount)
+				}
+				if !strings.Contains(raw, `"amount":"`+a.Amount+`"`) {
+					t.Fatal("amount is not a JSON string")
+				}
+			}
+		})
+	}
+	validItem := `{"schema":"sorosentinel.allowances/1","network":"public","account":"` + owner + `","latest_ledger":120,"covered_from_ledger":100,"covered_to_ledger":120,"allowances":[{"token":"` + cKey(1) + `","spender":"` + gKey(2) + `","amount":"9007199254740993","expiration_ledger":0,"expired":false,"last_event_ledger":120}]}`
+	v.check(t, "valid item", "Allowances", []byte(validItem))
+	for name, doc := range map[string]string{
+		"numeric amount":   strings.Replace(validItem, `"amount":"9007199254740993"`, `"amount":9007199254740993`, 1),
+		"too large ledger": strings.Replace(validItem, `"expiration_ledger":0`, `"expiration_ledger":4294967296`, 1),
+		"negative ledger":  strings.Replace(validItem, `"expiration_ledger":0`, `"expiration_ledger":-1`, 1),
+	} {
+		if errs := v.validate("Allowances", mustJSON(t, doc)); len(errs) == 0 {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	valid := `{"schema":"sorosentinel.allowances/1","network":"public","account":"` + owner + `","latest_ledger":null,"covered_from_ledger":null,"covered_to_ledger":null,"allowances":[]}`
+	for name, doc := range map[string]string{"bad ledger type": strings.Replace(valid, `"latest_ledger":null`, `"latest_ledger":"120"`, 1), "bad ledger minimum": strings.Replace(valid, `"latest_ledger":null`, `"latest_ledger":0`, 1)} {
+		if errs := v.validate("Allowances", mustJSON(t, doc)); len(errs) == 0 {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
 // Analyst notes are internal (invariant 9, ARCHITECTURE §Internal/public
 // separation): a note stored with a curated decision, inside an evidence
 // payload, or as the deciding analyst's id never reaches a PublicStatement or

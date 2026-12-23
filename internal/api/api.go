@@ -224,7 +224,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 		status, body = http.StatusInternalServerError, []byte(`{"error":{"code":"`+codeInternal+
 			`","message":"`+errorCatalog[codeInternal]+`","request_id":"`+w.Header().Get(requestIDHeader)+`"}}`)
 	}
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	w.Write(append(body, '\n')) //nolint:errcheck // the client may have gone
 }
