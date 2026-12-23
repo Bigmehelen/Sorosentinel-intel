@@ -9,11 +9,17 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/SoroSentinel/Sorosentinel-intel/internal/entity"
 	"github.com/SoroSentinel/Sorosentinel-intel/internal/signal"
@@ -125,6 +131,85 @@ func TestResponsesMatchSchemas(t *testing.T) {
 		t.Fatalf("snapshot status %d", rec.Code)
 	}
 	v.check(t, "snapshot", "Snapshot", rec.Body.Bytes())
+}
+
+func TestOpenAPIRouteParity(t *testing.T) {
+	raw, err := schemas.FS.ReadFile("openapi/intel.v1.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]any `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	documented := map[string]bool{}
+	for p := range doc.Paths {
+		documented[p] = true
+	}
+
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate contract_test.go")
+	}
+	src, err := os.ReadFile(filepath.Join(filepath.Dir(file), "api.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeRE := regexp.MustCompile(`mux\.HandleFunc\("([^"]+)"`)
+	routed := map[string]bool{}
+	for _, m := range routeRE.FindAllStringSubmatch(string(src), -1) {
+		if m[1] != "/" && !strings.HasSuffix(m[1], "/{$}") { // the catch-all 404 handler and the trailing-slash alias are not API routes
+			routed[m[1]] = true
+		}
+	}
+
+	var unimplemented, undocumented []string
+	for p := range documented {
+		if !routed[p] {
+			unimplemented = append(unimplemented, p)
+		}
+	}
+	for p := range routed {
+		if !documented[p] {
+			undocumented = append(undocumented, p)
+		}
+	}
+	sort.Strings(unimplemented)
+	sort.Strings(undocumented)
+	if len(unimplemented) > 0 {
+		t.Errorf("OpenAPI routes not implemented in internal/api/api.go: %v", unimplemented)
+	}
+	if len(undocumented) > 0 {
+		t.Errorf("router routes not documented in schemas/openapi/intel.v1.yaml: %v", undocumented)
+	}
+
+	f := writeSnapshots(t, entity.Public, 1)
+	h := newServer(t, f.st, f.dir, nil)
+	params := map[string]string{
+		"{type}": "account", "{id}": gKey(5), "{account}": gKey(9), "{version}": "1",
+	}
+	for p := range documented {
+		target := p
+		for k, v := range params {
+			target = strings.ReplaceAll(target, k, v)
+		}
+		if p == "/v1/entities:batchGet" {
+			rec := do(t, h, http.MethodPost, target, "application/json", batchBody(t, Entity{"public", "account", gKey(5)}))
+			if rec.Code == http.StatusNotFound {
+				t.Errorf("OpenAPI route %s responded 404: not implemented", p)
+			}
+			continue
+		}
+		if p == "/v1/entities/{type}/{id}" || strings.HasPrefix(p, "/v1/snapshots/") {
+			target += "?network=public"
+		}
+		rec := do(t, h, http.MethodGet, target, "", nil)
+		if rec.Code == http.StatusNotFound {
+			t.Errorf("OpenAPI route %s responded 404: not implemented", p)
+		}
+	}
 }
 
 // The validator itself must reject what the schemas forbid.
@@ -244,22 +329,30 @@ func (s *schemaSet) walk(root, sch map[string]any, doc any, at string, errs *[]s
 			}
 			s.walk(target, next, doc, at, errs)
 		case "type":
-			switch t := val.(type) {
+			switch tv := val.(type) {
 			case string:
-				if !hasType(doc, t) {
-					fail("type %T, want %s", doc, t)
+				if !hasType(doc, tv) {
+					fail("type %T, want %s", doc, tv)
 				}
 			case []any:
-				ok := false
-				for _, sub := range t {
-					if hasType(doc, sub.(string)) {
-						ok = true
+				matched := false
+				for _, item := range tv {
+					if name, ok := item.(string); ok && hasType(doc, name) {
+						matched = true
 						break
 					}
 				}
-				if !ok {
-					fail("type %T, want any of %v", doc, t)
+				if !matched {
+					fail("type %T, want one of %v", doc, tv)
 				}
+			default:
+				fail("unsupported type value %v", val)
+			}
+		case "not":
+			var banned []string
+			s.walk(root, val.(map[string]any), doc, at, &banned)
+			if len(banned) == 0 {
+				fail("value matches forbidden 'not' schema")
 			}
 		case "enum":
 			found := false
@@ -391,6 +484,9 @@ func hasType(doc any, typ string) bool {
 	case "integer":
 		f, ok := doc.(float64)
 		return ok && f == math.Trunc(f)
+	case "number":
+		_, ok := doc.(float64)
+		return ok
 	case "null":
 		return doc == nil
 	}
